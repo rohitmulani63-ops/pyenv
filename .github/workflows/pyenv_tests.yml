@@ -1,7 +1,7 @@
 name: pyenv_tests
 on:
   push:
-    branches: [master]
+    branches: [ci-check-requires-python-2]
   pull_request: {}
 
 permissions:
