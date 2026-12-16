@@ -1,0 +1,142 @@
+name: toml-requires-python check (temporary, fork only)
+on:
+  push:
+    branches: [ci-check-requires-python-5]
+
+permissions:
+  contents: read
+
+jobs:
+  unit_tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - if: runner.os == 'macOS'
+        run: HOMEBREW_NO_INSTALL_UPGRADE=1 brew install coreutils fish parallel
+      - run: make test-unit
+      - if: runner.os == 'Linux'
+        run: git diff --check HEAD~2 HEAD~1
+
+  unit_tests_bash_3_2:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: make test-unit-docker-3.2.57
+
+  # Green only if exactly the expected tests fail with the old check put back
+  old_check_put_back:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [control, old-check]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      VARIANT: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 -I -c 'import sys, tomllib; print(sys.version)'
+      - run: make bats
+      - name: Compare the failing tests with the expected ones
+        run: |
+          f=libexec/pyenv-toml-requires-python
+          : > expected.txt
+          if [ "$VARIANT" = old-check ]; then
+            perl -0pi -e 's/if \[\[ "\$\(toml get --help 2>\/dev\/null\)" == \*--raw\* \]\]; then/if command -v toml >\/dev\/null; then/' "$f"
+            if git diff --quiet -- "$f"; then echo "the change was not applied"; exit 2; fi
+            git diff -- "$f"
+            cat > expected.txt <<'EOF'
+          falls back to python3 if toml doesn't support --raw
+          falls back to python3 if toml is a shim of a version that isn't selected
+          fails if toml doesn't support --raw and python3 has no tomllib
+          EOF
+          fi
+          bash -n "$f"
+          status=0
+          env -u CI PATH="$PWD/bats/bin:$PATH" bats --tap test/toml-requires-python.bats > tap.txt || status=$?
+          cat tap.txt
+          grep -q '^1\.\.[1-9]' tap.txt
+          total="$(sed -n 's/^1\.\.//p' tap.txt)"
+          test "$(grep -cE '^(not )?ok [0-9]+ ' tap.txt)" -eq "$total"
+          if grep -q '# skip' tap.txt; then echo "a test was skipped"; exit 1; fi
+          sed -nE 's/^not ok [0-9]+ //p' tap.txt > actual.txt
+          echo "variant=$VARIANT total=$total failed=$(wc -l < actual.txt) bats exit=$status"
+          diff -u expected.txt actual.txt
+          if [ "$VARIANT" = control ]; then test "$status" -eq 0; else test "$status" -ne 0; fi
+
+  # The real tools instead of the stand-ins of the test suite
+  real_tools:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Install both tools called toml
+        run: |
+          python3 -I -c 'import sys, tomllib; print(sys.version)'
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check toml-cli==0.8.2
+          mkdir -p "$RUNNER_TEMP/pypi"
+          ln -s "$RUNNER_TEMP/venv/bin/toml" "$RUNNER_TEMP/pypi/toml"
+          cargo install --locked --version 0.2.3 --root "$RUNNER_TEMP/gnprice" toml-cli
+      - name: Run the command with each of them
+        run: |
+          set -u
+          export PYENV_ROOT="$RUNNER_TEMP/root"
+          mkdir -p "$PYENV_ROOT/versions/3.11.9/bin" "$PYENV_ROOT/versions/3.12.1/bin" "$RUNNER_TEMP/project" "$RUNNER_TEMP/nopython"
+          printf '#!/bin/sh\nexit 0\n' > "$PYENV_ROOT/versions/3.11.9/bin/toml"
+          printf '#!/bin/sh\nexit 1\n' > "$RUNNER_TEMP/nopython/python3"
+          chmod +x "$PYENV_ROOT/versions/3.11.9/bin/toml" "$RUNNER_TEMP/nopython/python3"
+          printf '[project]\nname = "example"\nrequires-python = ">=3.12"\n' > "$RUNNER_TEMP/project/pyproject.toml"
+          git worktree add --detach "$RUNNER_TEMP/before" HEAD~2
+          after="$PWD/bin/pyenv" before="$RUNNER_TEMP/before/bin/pyenv"
+          "$after" rehash
+          cd "$RUNNER_TEMP/project"
+          base="$PATH"
+          check() { # <label> <expected exit status> <expected text> <command...>
+            local label="$1" want="$2" text="$3" out status=0
+            shift 3
+            out="$("$@" 2>&1)" || status=$?
+            printf -- '--- %s\nexit %s\n%s\n' "$label" "$status" "$out"
+            if [ "$want" = fail ]; then [ "$status" -ne 0 ]; else [ "$status" -eq "$want" ]; fi
+            if [ "$want" = 0 ]; then [ "$out" = "$text" ]; else [[ "$out" == *"$text"* ]]; fi
+          }
+
+          export PATH="$RUNNER_TEMP/pypi:$base"
+          toml get --help > help.txt
+          if grep -q -- --raw help.txt; then echo "the PyPI tool has --raw"; exit 1; fi
+          check "toml-cli from PyPI, before" fail "No such option" "$before" toml-requires-python
+          check "toml-cli from PyPI, after" 0 "3.12.1" "$after" toml-requires-python
+
+          export PATH="$PYENV_ROOT/shims:$base" PYENV_VERSION=3.12.1
+          test "$(command -v toml)" = "$PYENV_ROOT/shims/toml"
+          check "shim of a version that isn't selected, on its own" 127 "command not found" toml get --help
+          check "shim of a version that isn't selected, before" fail "command not found" "$before" toml-requires-python
+          check "shim of a version that isn't selected, after" 0 "3.12.1" "$after" toml-requires-python
+          unset PYENV_VERSION
+
+          export PATH="$RUNNER_TEMP/nopython:$RUNNER_TEMP/gnprice/bin:$base"
+          toml get --help | grep -- --raw
+          check "gnprice/toml-cli without a usable python3, after" 0 "3.12.1" "$after" toml-requires-python
+
+          export PATH="$RUNNER_TEMP/nopython:$RUNNER_TEMP/pypi:$base"
+          check "toml-cli from PyPI without a usable python3, after" fail "needs \`toml'" "$after" toml-requires-python
