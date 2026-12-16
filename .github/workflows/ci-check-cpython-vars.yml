@@ -123,6 +123,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: control, no edit, must pass
+            edit: ''
           - name: environment-only
             edit: 's/-z "\$PYTHON_CONFIGURE" && "\$package_name"/-n "" \&\& "\$package_name"/'
           - name: no-python-2.2-guard
@@ -149,4 +151,5 @@ jobs:
         run: |
           perl -0pi -e "$EDIT" plugins/python-build/bin/python-build
           if git diff --exit-code; then echo "the edit did not apply"; fi
-      - run: bash -n plugins/python-build/bin/python-build && make test-python-build
+      - run: bash -O extglob -n plugins/python-build/bin/python-build
+      - run: make test-python-build
