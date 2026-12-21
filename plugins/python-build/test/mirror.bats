@@ -319,3 +319,152 @@ DEF
   unstub curl
   unstub shasum
 }
+
+
+@test "package URL matching a prefix pair is fetched from the mirror with the prefix replaced" {
+  export PYTHON_BUILD_MIRROR_URL="http://example.com/|https://mirror.example.org/python/"
+  local checksum="ba988b1bb4250dee0b9dd3d4d722f9c64b2bacfc805d1b6eba7426bda72dd3c5"
+  local mirror_url="https://mirror.example.org/python/packages/package-1.0.0.tar.gz"
+
+  stub shasum true "echo $checksum"
+  stub curl "-*I* $mirror_url : true" \
+    "-q -o * -*S* $mirror_url : cp $FIXTURE_ROOT/package-1.0.0.tar.gz \$3"
+
+  install_fixture definitions/with-checksum
+
+  assert_success
+  assert [ -x "${INSTALL_ROOT}/bin/package" ]
+
+  unstub curl
+  unstub shasum
+}
+
+
+@test "first prefix pair that matches wins, pairs can be separated by any whitespace" {
+  export PYTHON_BUILD_MIRROR_URL=$'http://other.example.com/|https://wrong.example.org/\n\thttp://example.com/|https://first.example.org/ http://example.com/packages/|https://second.example.org/'
+  local checksum="ba988b1bb4250dee0b9dd3d4d722f9c64b2bacfc805d1b6eba7426bda72dd3c5"
+  local mirror_url="https://first.example.org/packages/package-1.0.0.tar.gz"
+
+  stub shasum true "echo $checksum"
+  stub curl "-*I* $mirror_url : true" \
+    "-q -o * -*S* $mirror_url : cp $FIXTURE_ROOT/package-1.0.0.tar.gz \$3"
+
+  install_fixture definitions/with-checksum
+
+  assert_success
+  assert [ -x "${INSTALL_ROOT}/bin/package" ]
+
+  unstub curl
+  unstub shasum
+}
+
+
+@test "package URL matching no prefix pair is fetched from original URL" {
+  export PYTHON_BUILD_MIRROR_URL="http://other.example.com/|https://mirror.example.org/"
+  local checksum="ba988b1bb4250dee0b9dd3d4d722f9c64b2bacfc805d1b6eba7426bda72dd3c5"
+
+  stub shasum true "echo $checksum"
+  stub curl "-q -o * -*S* http://example.com/* : cp $FIXTURE_ROOT/\${5##*/} \$3"
+
+  install_fixture definitions/with-checksum
+
+  assert_success
+  assert [ -x "${INSTALL_ROOT}/bin/package" ]
+
+  unstub curl
+  unstub shasum
+}
+
+
+@test "unpaired entry next to prefix pairs is a mirror with checksum structure" {
+  export PYTHON_BUILD_MIRROR_URL="http://other.example.com/|https://mirror.example.org/ http://mirror.example.com/"
+  local checksum="ba988b1bb4250dee0b9dd3d4d722f9c64b2bacfc805d1b6eba7426bda72dd3c5"
+  local mirror_url="http://mirror.example.com/$checksum"
+
+  stub shasum true "echo $checksum"
+  stub curl "-*I* $mirror_url : true" \
+    "-q -o * -*S* $mirror_url : cp $FIXTURE_ROOT/package-1.0.0.tar.gz \$3"
+
+  install_fixture definitions/with-checksum
+
+  assert_success
+  assert [ -x "${INSTALL_ROOT}/bin/package" ]
+
+  unstub curl
+  unstub shasum
+}
+
+
+@test "package URL without checksum is fetched from the mirror of a prefix pair" {
+  export PYTHON_BUILD_MIRROR_URL="http://example.com/|https://mirror.example.org/python/"
+  local mirror_url="https://mirror.example.org/python/packages/package-1.0.0.tar.gz"
+
+  stub curl "-*I* $mirror_url : true" \
+    "-q -o * -*S* $mirror_url : cp $FIXTURE_ROOT/package-1.0.0.tar.gz \$3"
+
+  install_fixture definitions/without-checksum
+
+  assert_success
+  assert [ -x "${INSTALL_ROOT}/bin/package" ]
+
+  unstub curl
+}
+
+
+@test "package is fetched from original URL if checksum of the download from a prefix pair mirror is invalid" {
+  export PYTHON_BUILD_MIRROR_URL="http://example.com/|https://mirror.example.org/python/"
+  local checksum="ba988b1bb4250dee0b9dd3d4d722f9c64b2bacfc805d1b6eba7426bda72dd3c5"
+  local mirror_url="https://mirror.example.org/python/packages/package-1.0.0.tar.gz"
+
+  stub shasum true "echo invalid" "echo $checksum"
+  stub curl "-*I* $mirror_url : true" \
+    "-q -o * -*S* $mirror_url : cp $FIXTURE_ROOT/package-1.0.0.tar.gz \$3" \
+    "-q -o * -*S* http://example.com/* : cp $FIXTURE_ROOT/\${5##*/} \$3"
+
+  install_fixture definitions/with-checksum
+
+  assert_success
+  assert [ -x "${INSTALL_ROOT}/bin/package" ]
+
+  unstub curl
+  unstub shasum
+}
+
+
+@test "package is not fetched from original URL if prefix pair mirror is unreachable and NO_FALLBACK set" {
+  export PYTHON_BUILD_MIRROR_URL="http://example.com/|https://mirror.example.org/python/"
+  export PYTHON_BUILD_MIRROR_NO_FALLBACK=1
+  local mirror_url="https://mirror.example.org/python/packages/package-1.0.0.tar.gz"
+
+  stub curl "-*I* $mirror_url : false"
+
+  install_fixture definitions/with-checksum
+
+  assert_failure
+  refute [ -f "${INSTALL_ROOT}/bin/package" ]
+  assert_output_contains "failed to download package-1.0.0.tar.gz from the mirror, not falling back to http://example.com/"
+
+  unstub curl
+}
+
+
+@test "SKIP_CHECKSUM has no effect with prefix pairs" {
+  export PYTHON_BUILD_MIRROR_URL="http://example.com/|https://mirror.example.org/python/"
+  export PYTHON_BUILD_MIRROR_URL_SKIP_CHECKSUM=1
+  export URL_BASE=example.com
+  local checksum="ba988b1bb4250dee0b9dd3d4d722f9c64b2bacfc805d1b6eba7426bda72dd3c5"
+  local mirror_url="https://mirror.example.org/python/packages/package-1.0.0.tar.gz"
+
+  stub shasum true "echo $checksum"
+  stub curl "-*I* $mirror_url : true" \
+    "-q -o * -*S* $mirror_url : cp $FIXTURE_ROOT/package-1.0.0.tar.gz \$3"
+
+  install_fixture definitions/with-checksum
+
+  assert_success
+  assert [ -x "${INSTALL_ROOT}/bin/package" ]
+  assert_output_contains "PYTHON_BUILD_MIRROR_URL_SKIP_CHECKSUM has no effect"
+
+  unstub curl
+  unstub shasum
+}
