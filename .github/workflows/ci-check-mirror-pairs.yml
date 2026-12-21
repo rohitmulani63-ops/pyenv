@@ -2,7 +2,7 @@ name: mirror prefix pairs check (temporary, fork only)
 on:
   push:
     branches:
-      - 'ci-check/mirror-pairs-*'
+      - 'ci-check/**'
 
 permissions:
   contents: read
