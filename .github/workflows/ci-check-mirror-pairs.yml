@@ -1,0 +1,70 @@
+name: mirror prefix pairs check (temporary, fork only)
+on:
+  push:
+    branches:
+      - 'ci-check/mirror-pairs-*'
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    if: ${{ !contains(github.ref_name, 'mustfail') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - if: runner.os == 'macOS'
+        run: HOMEBREW_NO_INSTALL_UPGRADE=1 brew install coreutils fish parallel
+      - run: BATS_FILE_FILTER=mirror.bats make test-python-build
+      - run: make test
+
+  tests_docker:
+    if: ${{ !contains(github.ref_name, 'mustfail') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - test-python-build-docker-3.2.57
+          - test-python-build-docker-gnu-3.2.57
+          - test-python-build-docker-4.1.17
+          - test-python-build-docker-gnu-4.1.17
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: make ${{ matrix.target }}
+
+  check_whitespace:
+    if: ${{ !contains(github.ref_name, 'mustfail') }}
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: make check-whitespace
+
+  # Upstream master plus only the new tests: the new tests must fail here.
+  mustfail:
+    if: ${{ contains(github.ref_name, 'mustfail') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - if: runner.os == 'macOS'
+        run: HOMEBREW_NO_INSTALL_UPGRADE=1 brew install coreutils fish parallel
+      - run: BATS_FILE_FILTER=mirror.bats make test-python-build
